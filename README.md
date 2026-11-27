@@ -36,13 +36,13 @@ internet connection at all.
 | Linux, x86-64 | `swarm` |
 | Linux, 64-bit ARM (Raspberry Pi 4) | `swarm-arm` |
 | Windows 10 and later | `swarm.exe` |
-| macOS 13 and later (built on the Mac it's for) | `Swarm.app` |
+| macOS 13 and later, Apple silicon | `Swarm-macos-aarch64.zip` (`Swarm.app`) |
 | Android 8 and later | `swarm.apk` |
 
 On a computer, Swarm is one executable file: no installer, no
 administrator rights, nothing added to the system, and it runs from any
 folder or a USB stick. The window, the terminal interface and the command
-line are all that one file. On Windows it needs nothing else at all; on
+line are all that one file. On Windows and macOS it needs nothing else at all; on
 Linux it uses only the sound (ALSA) and Opus libraries that desktop
 distributions already have, and glibc 2.36 or later (Debian 12, Ubuntu
 22.10 and later). Your data lives in a `.swarm` folder in your home
@@ -61,12 +61,18 @@ Download the file for your system from the releases page.
   and allow installing from that app (usually your browser or file
   manager) when Android asks.
 - **Linux** – make the file runnable (`chmod +x swarm`) and start it.
+- **macOS** – unzip `Swarm-macos-aarch64.zip` and move `Swarm.app` to
+  Applications. It's signed with a Developer ID and notarised by Apple,
+  so it opens without a warning. macOS asks the first time Swarm uses
+  the microphone, the camera or the screen; remote control needs Swarm
+  turned on in System Settings › Privacy & Security › Accessibility.
+  The `swarm` command is `Swarm.app/Contents/MacOS/swarm`.
 
 Each release has a `SHA256SUMS` file beside the downloads, listing the
 SHA-256 checksum of every file. To check a download is the one published,
 compare its line with what
-`Get-FileHash swarm.exe` (PowerShell on Windows) or `sha256sum swarm`
-(Linux) prints.
+`Get-FileHash swarm.exe` (PowerShell on Windows), `sha256sum swarm`
+(Linux) or `shasum -a 256 Swarm-macos-aarch64.zip` (macOS) prints.
 
 ## Documentation
 
@@ -89,11 +95,12 @@ platform at once; what each cross build needs is at the top of
 `.cargo/config.toml`.
 
 On a Mac, with the Xcode command line tools, `tools/build-macos.sh` builds
-`target/release/Swarm.app`: the same executable in an app bundle, with
-the descriptions macOS shows when Swarm asks for the microphone, camera
-and screen, signed ad hoc. The bundle isn't notarised, so on another Mac
-open it the first time with right-click, **Open**. Your data lives in
-`~/.swarm`, as on Linux.
+`target/release/Swarm.app` and `target/release/Swarm-macos-<arch>.zip`:
+the same executable in an app bundle, with the descriptions macOS shows
+when Swarm asks for the microphone, camera and screen. It's signed ad hoc
+unless `SWARM_SIGN_IDENTITY` names a Developer ID certificate, and
+notarised when `SWARM_NOTARY_PROFILE` names a `notarytool` profile (see
+the top of the script). Your data lives in `~/.swarm`, as on Linux.
 
 Android builds are signed with a release key kept outside the repository
 (`SWARM_RELEASE_KEYSTORE`); `SWARM_DEV_APK=1` builds a development copy

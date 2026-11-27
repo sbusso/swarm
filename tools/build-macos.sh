@@ -1,17 +1,26 @@
 #!/bin/bash
-# Builds target/release/Swarm.app for macOS (11 and later), on a Mac, for
+# Builds target/release/Swarm.app for macOS (13 and later), on a Mac, for
 # the Mac's own architecture. Needs the Xcode command line tools
 # (xcode-select --install), and on an Intel Mac nasm (brew install nasm).
 #
 # The app is the one swarm executable, in a bundle with an Info.plist: a
 # Mac asks the person before an app uses the microphone, the camera or the
 # screen, and won't let it at all without the reason to give them, which
-# the Info.plist holds. It's signed ad hoc (with no certificate) so macOS
-# runs it on this Mac and remembers what it's been allowed; on another
-# Mac, Gatekeeper turns it away until it's opened with right-click, Open
-# (or its quarantine is taken off). Distributing it widely needs a
-# Developer ID signature and notarisation (with the hardened runtime and
-# the microphone and camera entitlements), not done here.
+# the Info.plist holds.
+#
+# Signing:
+# - By default it's signed ad hoc (with no certificate): macOS runs it on
+#   this Mac and remembers what it's been allowed, but on another Mac
+#   Gatekeeper turns it away.
+# - SWARM_SIGN_IDENTITY="Developer ID Application: …" signs it with that
+#   certificate, with the hardened runtime and the microphone and camera
+#   entitlements (security find-identity -v -p codesigning lists them).
+# - SWARM_NOTARY_PROFILE=<profile> also has Apple notarise it and staples
+#   the ticket, so any Mac opens it without a warning. The profile is made
+#   once with: xcrun notarytool store-credentials <profile> --apple-id …
+#   --team-id … (it asks for an app-specific password).
+# Either way it ends with target/release/Swarm-macos-<arch>.zip, the app
+# as it's published.
 #
 # The Opus library is built here first — once, into target/macos-deps —
 # with its plain Makefile (the crate's own build of it needs autotools),
@@ -76,6 +85,33 @@ cat > "$APP/Contents/Info.plist" <<EOF
 </dict>
 </plist>
 EOF
-codesign --force --deep --sign - "$APP"
+ZIP=target/release/Swarm-macos-${TARGET%%-*}.zip
+if [ -z "${SWARM_SIGN_IDENTITY:-}" ]; then
+  codesign --force --sign - "$APP"
+else
+  ENT="$DEPS/Swarm.entitlements"
+  cat > "$ENT" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.device.audio-input</key><true/>
+  <key>com.apple.security.device.camera</key><true/>
+</dict>
+</plist>
+EOF
+  codesign --force --options runtime --timestamp --entitlements "$ENT" --sign "$SWARM_SIGN_IDENTITY" "$APP"
+fi
 codesign --verify --strict "$APP"
+
+rm -f "$ZIP"
+ditto -c -k --keepParent "$APP" "$ZIP"
+if [ -n "${SWARM_NOTARY_PROFILE:-}" ]; then
+  xcrun notarytool submit "$ZIP" --keychain-profile "$SWARM_NOTARY_PROFILE" --wait
+  xcrun stapler staple "$APP"
+  # Zipped again, so the published copy carries the stapled ticket.
+  rm -f "$ZIP"
+  ditto -c -k --keepParent "$APP" "$ZIP"
+fi
 echo "$APP"
+echo "$ZIP"
