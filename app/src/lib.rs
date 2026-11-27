@@ -54,6 +54,8 @@ pub mod remote_wayland;
 pub mod remote_x11;
 #[cfg(windows)]
 pub mod remote_win;
+#[cfg(target_os = "macos")]
+pub mod remote_mac;
 pub mod ringtone;
 pub mod screen;
 pub mod sound;

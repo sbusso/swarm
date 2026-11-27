@@ -833,15 +833,17 @@ fn prompt(label: &str) -> Option<String> {
 }
 
 /// Whether there's a screen to open Swarm's window on: always on Windows;
-/// on Linux and the like, any X11 or Wayland display — a desktop session,
-/// or an SSH login forwarding X, where the window opens over the network.
-/// A plain text console or SSH login gets the terminal UI, as does `--tui`.
+/// on a Mac, unless it's an SSH login (the Mac's own screen isn't the
+/// one in front of whoever logged in); on Linux and the like, any X11 or
+/// Wayland display — a desktop session, or an SSH login forwarding X,
+/// where the window opens over the network. A plain text console or SSH
+/// login gets the terminal UI, as does `--tui`.
 fn can_open_window() -> bool {
     if !cfg!(feature = "gui") {
         return false;
     }
     let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
-    cfg!(windows) || set("DISPLAY") || set("WAYLAND_DISPLAY")
+    cfg!(windows) || (cfg!(target_os = "macos") && !set("SSH_CONNECTION")) || set("DISPLAY") || set("WAYLAND_DISPLAY")
 }
 
 /// Swarm's window (see `desktop/`). On Windows, started by double-clicking

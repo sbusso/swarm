@@ -34,10 +34,13 @@ pub fn validate_name(name: &str) -> Result<(), String> {
 }
 
 /// A name for this device to start from: its host name, as the system
-/// has it.
+/// has it (on a Mac, the name it's given in its settings, which has no
+/// file of its own to read).
 pub fn default_name() -> String {
     let from_system = if cfg!(windows) {
         std::env::var("COMPUTERNAME").ok()
+    } else if cfg!(target_os = "macos") {
+        std::process::Command::new("/usr/sbin/scutil").args(["--get", "ComputerName"]).output().ok().and_then(|out| String::from_utf8(out.stdout).ok())
     } else {
         std::fs::read_to_string("/proc/sys/kernel/hostname").or_else(|_| std::fs::read_to_string("/etc/hostname")).ok()
     };

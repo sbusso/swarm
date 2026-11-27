@@ -36,6 +36,7 @@ internet connection at all.
 | Linux, x86-64 | `swarm` |
 | Linux, 64-bit ARM (Raspberry Pi 4) | `swarm-arm` |
 | Windows 10 and later | `swarm.exe` |
+| macOS 13 and later (built on the Mac it's for) | `Swarm.app` |
 | Android 8 and later | `swarm.apk` |
 
 On a computer, Swarm is one executable file: no installer, no
@@ -86,6 +87,13 @@ The binary is `target/release/swarm`. `tools/build-all.sh` builds every
 platform at once; what each cross build needs is at the top of
 `tools/build-windows.sh`, `tools/build-android.sh` and
 `.cargo/config.toml`.
+
+On a Mac, with the Xcode command line tools, `tools/build-macos.sh` builds
+`target/release/Swarm.app`: the same executable in an app bundle, with
+the descriptions macOS shows when Swarm asks for the microphone, camera
+and screen, signed ad hoc. The bundle isn't notarised, so on another Mac
+open it the first time with right-click, **Open**. Your data lives in
+`~/.swarm`, as on Linux.
 
 Android builds are signed with a release key kept outside the repository
 (`SWARM_RELEASE_KEYSTORE`); `SWARM_DEV_APK=1` builds a development copy

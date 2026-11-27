@@ -2,7 +2,8 @@
 //! (`x11rb`, the whole of the primary monitor), Wayland through the
 //! desktop's portal and PipeWire (whichever monitor's chosen in its
 //! dialog — see `screen_wayland.rs`), GDI on Windows (the primary
-//! monitor), the mouse pointer drawn in on all three.
+//! monitor), ScreenCaptureKit on macOS (the main display — see
+//! `screen_mac.rs`), the mouse pointer drawn in on all four.
 //!
 //! Like the camera (see `camera`), a thread of its own takes pictures and
 //! keeps only the newest (`Screen::subscribe`) — at most `MAX_FPS` a
@@ -24,6 +25,10 @@ mod wayland;
 pub(crate) fn wayland_ask(conn: &zbus::blocking::Connection, restore: Option<&str>) -> Result<(std::os::fd::OwnedFd, u32, Option<String>)> {
     wayland::portal::ask(conn, restore)
 }
+
+#[cfg(target_os = "macos")]
+#[path = "screen_mac.rs"]
+mod mac;
 
 use swarm_core::lock::Locked;
 use anyhow::Result;
@@ -82,8 +87,8 @@ pub(crate) fn wayland() -> bool {
 }
 
 /// Where on the desktop what's shared is (its primary monitor), as x, y,
-/// width and height in pixels, where that's known (X11 and Windows, so
-/// far).
+/// width and height in pixels, where that's known (X11, Windows and
+/// macOS, so far).
 pub fn shared_area() -> Option<(i32, i32, u32, u32)> {
     #[cfg(target_os = "linux")]
     if !wayland() && std::env::var_os("DISPLAY").is_some() {
@@ -98,6 +103,10 @@ pub fn shared_area() -> Option<(i32, i32, u32, u32)> {
         if width > 0 && height > 0 {
             return Some((0, 0, width as u32, height as u32));
         }
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(area) = mac::shared_area() {
+        return Some(area);
     }
     None
 }
@@ -124,7 +133,11 @@ impl Screen {
         {
             Screen::start(gdi::GdiGrabber::open)
         }
-        #[cfg(not(any(target_os = "linux", windows)))]
+        #[cfg(target_os = "macos")]
+        {
+            Screen::start(mac::MacGrabber::open)
+        }
+        #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
         {
             anyhow::bail!("sharing the screen isn't supported on this system yet")
         }

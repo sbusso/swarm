@@ -54,7 +54,6 @@ pub fn host_ipv4_addresses() -> Vec<Ipv4Addr> {
 }
 
 /// Every stable IPv6 address configured here.
-#[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn host_ipv6_addresses() -> Vec<Ipv6Addr> {
     host_ipv6_with_interface().into_iter().map(|(a, _)| a).collect()
 }
@@ -206,13 +205,8 @@ fn is_mobile_data(name: &[u8]) -> bool {
     [&b"rmnet"[..], b"ccmni", b"seth_lte"].iter().any(|p| name.starts_with(p))
 }
 
-/// Every stable IPv6 address configured here, from `GetAdaptersAddresses`.
-#[cfg(windows)]
-pub fn host_ipv6_addresses() -> Vec<Ipv6Addr> {
-    host_ipv6_with_interface().into_iter().map(|(a, _)| a).collect()
-}
-
-/// Every stable IPv6 address configured here, and its interface's index.
+/// Every stable IPv6 address configured here, and its interface's index,
+/// from `GetAdaptersAddresses`.
 #[cfg(windows)]
 fn look_up_ipv6() -> Vec<(Ipv6Addr, u32)> {
     windows_addresses().into_iter().filter_map(|(a, index)| match a {
@@ -291,12 +285,58 @@ fn windows_addresses() -> Vec<(IpAddr, u32)> {
     found
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
-pub fn host_ipv6_addresses() -> Vec<Ipv6Addr> {
-    Vec::new()
+/// Every stable IPv6 address configured here, and its interface's index,
+/// from `getifaddrs`, on interfaces that are up and have a link:
+/// temporary ones, ones on their way out or not yet usable left out.
+/// `getifaddrs` doesn't say which those are, so the kernel's asked of
+/// each (`SIOCGIFAFLAG_IN6`); one it won't say of is left out too.
+#[cfg(target_os = "macos")]
+fn look_up_ipv6() -> Vec<(Ipv6Addr, u32)> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let left_out = libc::IN6_IFF_TEMPORARY | libc::IN6_IFF_DUPLICATED | libc::IN6_IFF_DEPRECATED | libc::IN6_IFF_TENTATIVE | libc::IN6_IFF_DETACHED;
+    let mut found = Vec::new();
+    let fd = unsafe { libc::socket(libc::AF_INET6, libc::SOCK_DGRAM, 0) };
+    if fd < 0 {
+        return found;
+    }
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
+    if unsafe { libc::getifaddrs(&mut list) } != 0 {
+        return found;
+    }
+    let mut at = list;
+    while !at.is_null() {
+        let entry = unsafe { &*at };
+        let flags = entry.ifa_flags;
+        let up = flags & libc::IFF_UP as u32 != 0 && flags & libc::IFF_RUNNING as u32 != 0;
+        if up && !entry.ifa_addr.is_null() && unsafe { (*entry.ifa_addr).sa_family } as i32 == libc::AF_INET6 {
+            let v6 = unsafe { *(entry.ifa_addr as *const libc::sockaddr_in6) };
+            let mut request: libc::in6_ifreq = unsafe { std::mem::zeroed() };
+            let name = unsafe { std::ffi::CStr::from_ptr(entry.ifa_name) }.to_bytes();
+            for (to, from) in request.ifr_name.iter_mut().zip(name.iter().take(libc::IFNAMSIZ - 1)) {
+                *to = *from as libc::c_char;
+            }
+            request.ifr_ifru.ifru_addr = v6;
+            let asked = unsafe { libc::ioctl(fd.as_raw_fd(), libc::SIOCGIFAFLAG_IN6, &mut request) } == 0;
+            if asked && unsafe { request.ifr_ifru.ifru_flags6 } & left_out == 0 {
+                // A link-local address comes with its interface's index
+                // inside it (bytes 2 and 3, where BSD keeps it): taken out.
+                let mut bytes = v6.sin6_addr.s6_addr;
+                if Ipv6Addr::from(bytes).is_unicast_link_local() {
+                    bytes[2] = 0;
+                    bytes[3] = 0;
+                }
+                let index = unsafe { libc::if_nametoindex(entry.ifa_name) };
+                found.push((Ipv6Addr::from(bytes), index));
+            }
+        }
+        at = entry.ifa_next;
+    }
+    unsafe { libc::freeifaddrs(list) };
+    found
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", windows)))]
 fn look_up_ipv6() -> Vec<(Ipv6Addr, u32)> {
     Vec::new()
 }
@@ -326,7 +366,7 @@ fn neighbour_links() -> Option<Vec<u32>> {
     fresh(&LINKS, look_up_links)
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 fn look_up_links() -> Option<Vec<u32>> {
     let mut found = Vec::new();
     let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
@@ -336,7 +376,8 @@ fn look_up_links() -> Option<Vec<u32>> {
     let mut at = list;
     while !at.is_null() {
         let entry = unsafe { &*at };
-        if is_neighbour_link(entry.ifa_flags) {
+        let name = unsafe { std::ffi::CStr::from_ptr(entry.ifa_name) };
+        if is_neighbour_link(entry.ifa_flags) && !is_apple_direct_link(name.to_bytes()) {
             let index = unsafe { libc::if_nametoindex(entry.ifa_name) };
             if index != 0 && !found.contains(&index) {
                 found.push(index);
@@ -348,13 +389,22 @@ fn look_up_links() -> Option<Vec<u32>> {
     Some(found)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
 fn look_up_links() -> Option<Vec<u32>> {
     None
 }
 
+/// A Mac's Apple Wireless Direct Link (`awdl0`, and `llw0` beside it):
+/// AirDrop's link to Apple devices nearby, up and multicast like Wi-Fi.
+/// Only a socket that asks for it is let onto it, and Swarm's don't: a
+/// link-local address there is no use to a peer.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+fn is_apple_direct_link(name: &[u8]) -> bool {
+    name.starts_with(b"awdl") || name.starts_with(b"llw")
+}
+
 /// Whether an interface with these flags (`IFF_*`) can have neighbours.
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 fn is_neighbour_link(flags: u32) -> bool {
     let has = |flag: libc::c_int| flags & flag as u32 != 0;
     has(libc::IFF_UP) && has(libc::IFF_RUNNING) && has(libc::IFF_MULTICAST) && !has(libc::IFF_LOOPBACK) && !has(libc::IFF_POINTOPOINT)
@@ -392,7 +442,7 @@ pub fn link_scopes() -> Vec<u32> {
 /// Every IPv4 address on an interface that's up and has a link, loopback
 /// (and, on Android, the carrier's tunnels and mobile data) aside, from
 /// `getifaddrs`.
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 fn look_up_ipv4() -> Vec<Ipv4Addr> {
     let mut found = Vec::new();
     let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
@@ -419,7 +469,7 @@ fn look_up_ipv4() -> Vec<Ipv4Addr> {
     found
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", windows)))]
 fn look_up_ipv4() -> Vec<Ipv4Addr> {
     Vec::new()
 }
@@ -526,7 +576,7 @@ pub fn seen_from_outside(node: &swarm_core::node::NodeHandle, peers: &std::colle
 mod tests {
     /// The phone's interfaces as `ip link` showed them: only Wi-Fi (and a
     /// hotspot's, flagged as Wi-Fi is) has neighbours.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     #[test]
     fn only_a_link_with_neighbours_is_one_for_link_local_addresses() {
         use libc::{IFF_BROADCAST, IFF_LOOPBACK, IFF_MULTICAST, IFF_NOARP, IFF_POINTOPOINT, IFF_RUNNING, IFF_UP};
@@ -607,6 +657,48 @@ mod tests {
         from_netlink.sort();
         assert!(!from_proc.is_empty(), "this machine has IPv6 addresses (::1 at least)");
         assert_eq!(from_netlink, from_proc);
+    }
+
+    /// On a Mac, the IPv6 addresses found are those `ifconfig` lists on
+    /// interfaces that are up and running, less the ones it marks
+    /// temporary, deprecated, tentative, duplicated or detached; and the
+    /// IPv4 ones are its `inet` ones there, loopback aside.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_addresses_found_are_the_ones_ifconfig_lists() {
+        const LEFT_OUT: [&str; 5] = ["temporary", "deprecated", "tentative", "duplicated", "detached"];
+        let out = std::process::Command::new("/sbin/ifconfig").output().expect("running ifconfig");
+        let text = String::from_utf8_lossy(&out.stdout);
+        let (mut v6, mut v4) = (Vec::new(), Vec::new());
+        let (mut interface, mut up) = (String::new(), false);
+        for line in text.lines() {
+            if !line.starts_with(char::is_whitespace) {
+                interface = line.split(':').next().unwrap_or_default().to_string();
+                let flags = line.split(['<', '>']).nth(1).unwrap_or_default().split(',').collect::<Vec<_>>();
+                up = flags.contains(&"UP") && flags.contains(&"RUNNING");
+                continue;
+            }
+            let words: Vec<&str> = line.split_whitespace().collect();
+            match words.as_slice() {
+                ["inet6", address, rest @ ..] if up && !rest.iter().any(|w| LEFT_OUT.contains(w)) => {
+                    let address: Ipv6Addr = address.split('%').next().unwrap().parse().unwrap();
+                    let name = std::ffi::CString::new(interface.as_str()).unwrap();
+                    v6.push((address, unsafe { libc::if_nametoindex(name.as_ptr()) }));
+                }
+                ["inet", address, ..] if up && !interface.starts_with("lo") => v4.push(address.parse::<Ipv4Addr>().unwrap()),
+                _ => {}
+            }
+        }
+        let mut found = look_up_ipv6();
+        found.sort();
+        v6.sort();
+        assert!(!v6.is_empty(), "this machine has IPv6 addresses (::1 at least)");
+        assert_eq!(found, v6);
+        let mut found = look_up_ipv4();
+        found.sort();
+        v4.sort();
+        assert_eq!(found, v4);
+        println!("IPv6: {found_v6:?}\nIPv4: {found:?}\nlink-local, by interface: {links:?}\nfor peers: {peers:?}", found_v6 = v6, links = link_local_ipv6(), peers = for_peers(1977));
     }
 
     #[test]

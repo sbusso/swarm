@@ -2,9 +2,9 @@
 //! folder to save one in. On Linux it's the desktop's (GNOME's, KDE's…),
 //! asked for through its portal (`org.freedesktop.portal.FileChooser`,
 //! over D-Bus, as Flatpak apps and browsers do); on Windows, the common
-//! file dialog. Where there's none to be had (no portal, a lab, another
-//! system), it says so, and the window uses its own browser instead; the
-//! TUI always has its own.
+//! file dialog; on a Mac, AppKit's open panel. Where there's none to be
+//! had (no portal, a lab, another system), it says so, and the window
+//! uses its own browser instead; the TUI always has its own.
 //!
 //! Each blocks until the person has chosen: called on a thread of its own.
 //!
@@ -224,7 +224,40 @@ fn choose(_title: &str, _start: &Path, folder: bool, _parent: Parent) -> Result<
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+/// AppKit's open panel, for a file or a folder. AppKit's windows are the
+/// main thread's alone, and the window's event loop runs there: the
+/// panel's shown there, through the main dispatch queue, while this
+/// thread waits for it. It's modal to the whole app rather than a sheet
+/// on Swarm's window (`parent` is unused): a sheet answers later, in a
+/// callback, where this has to wait for the answer.
+#[cfg(target_os = "macos")]
+fn choose(title: &str, start: &Path, folder: bool, _parent: Parent) -> Result<Option<PathBuf>> {
+    use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
+    use objc2_foundation::{NSString, NSURL};
+    dispatch2::run_on_main(|main| {
+        let panel = NSOpenPanel::openPanel(main);
+        panel.setCanChooseFiles(!folder);
+        panel.setCanChooseDirectories(folder);
+        panel.setCanCreateDirectories(folder);
+        panel.setAllowsMultipleSelection(false);
+        // The title bar's gone from the panel since macOS 10.11; the
+        // message is shown in its place.
+        let title = NSString::from_str(title);
+        panel.setTitle(Some(&title));
+        panel.setMessage(Some(&title));
+        if start.is_dir() {
+            let start = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(&start.to_string_lossy()), true);
+            panel.setDirectoryURL(Some(&start));
+        }
+        if panel.runModal() != NSModalResponseOK {
+            return Ok(None);
+        }
+        let path = panel.URL().and_then(|url| url.path()).ok_or_else(|| anyhow::anyhow!("the file dialog gave nothing"))?;
+        Ok(Some(PathBuf::from(path.to_string())))
+    })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", windows)))]
 fn choose(_title: &str, _start: &Path, _folder: bool, _parent: Parent) -> Result<Option<PathBuf>> {
     anyhow::bail!("no system file dialog here")
 }

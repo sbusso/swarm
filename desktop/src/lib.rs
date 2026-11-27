@@ -320,6 +320,12 @@ pub(crate) mod control_bar {
                         let weak = new.as_weak();
                         slint::Timer::single_shot(std::time::Duration::from_millis(300), move || keep_above(weak));
                     }
+                    // macOS: a floating window, over every other app's.
+                    #[cfg(target_os = "macos")]
+                    {
+                        use slint::winit_030::{winit::window::WindowLevel, WinitWindowAccessor};
+                        new.window().with_winit_window(|w| w.set_window_level(WindowLevel::AlwaysOnTop));
+                    }
                     *bar = Some(new);
                 }
                 if let Some(bar) = bar.as_ref() {

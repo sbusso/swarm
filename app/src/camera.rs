@@ -1,6 +1,6 @@
 //! Webcam capture for the TUI's camera preview (`w`) and video calls:
 //! V4L2 on Linux (the `v4l` crate), Media Foundation on Windows
-//! (`camera_mf.rs`). Like audio, capture belongs to the front end — core
+//! (`camera_mf.rs`), AVFoundation on macOS (`camera_mac.rs`). Like audio, capture belongs to the front end — core
 //! will only ever see frames handed to it.
 //!
 //! A thread of its own reads the camera and keeps only the newest frame
@@ -9,8 +9,8 @@
 //!
 //! Settings picks the camera, by name (`choose`), where there's more
 //! than one; one not plugged in is passed over. `SWARM_CAMERA` picks the
-//! device whatever Settings says (`/dev/video2`; on Windows a number or
-//! part of the camera's name), `test` for a moving test pattern (`test-busy`
+//! device whatever Settings says (`/dev/video2`; on Windows and macOS a
+//! number or part of the camera's name), `test` for a moving test pattern (`test-busy`
 //! with grain all over, taking all the bitrate it's given), for
 //! trying the preview with no camera at all, or `still:<file>` for a
 //! picture file held up to it (a QR code, say). Otherwise the first camera
@@ -22,9 +22,12 @@ mod mf;
 #[cfg(target_os = "android")]
 #[path = "camera_android.rs"]
 mod android;
+#[cfg(target_os = "macos")]
+#[path = "camera_mac.rs"]
+mod mac;
 
 use anyhow::Result;
-#[cfg(not(any(windows, target_os = "android")))]
+#[cfg(not(any(windows, target_os = "android", target_os = "macos")))]
 use anyhow::bail;
 #[cfg(target_os = "linux")]
 use anyhow::Context;
@@ -121,7 +124,7 @@ impl PaceCheck {
 const WANT_FPS: u32 = 30;
 /// Fewer pictures a second than this at the wanted size, and a smaller
 /// size that's smoother is taken instead.
-#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", windows, target_os = "macos")), allow(dead_code))]
 const SMOOTH_FPS: u32 = 25;
 /// V4L2's "exposure, dynamic framerate": lets a camera slow down to
 /// let in more light. Smooth video matters more in a call, so it's off
@@ -130,7 +133,8 @@ const SMOOTH_FPS: u32 = 25;
 const EXPOSURE_DYNAMIC_FRAMERATE: u32 = 0x009a_0903;
 
 /// A camera there is: what it's called (numbered, should two share a
-/// name), and how it's opened (a device on Linux, its number on Windows).
+/// name), and how it's opened (a device on Linux, its number on Windows,
+/// its unique ID on macOS).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
     pub name: String,
@@ -173,14 +177,19 @@ fn look_for_cameras() -> Vec<Found> {
     numbered(android::cameras())
 }
 
-#[cfg(not(any(target_os = "linux", windows, target_os = "android")))]
+#[cfg(target_os = "macos")]
+fn look_for_cameras() -> Vec<Found> {
+    numbered(mac::cameras())
+}
+
+#[cfg(not(any(target_os = "linux", windows, target_os = "android", target_os = "macos")))]
 fn look_for_cameras() -> Vec<Found> {
     Vec::new()
 }
 
 /// Names and how each is opened, as `Found`: a name shared with one
 /// before it gets a number ("C922 2").
-#[cfg_attr(not(any(target_os = "linux", windows, target_os = "android")), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", windows, target_os = "android", target_os = "macos")), allow(dead_code))]
 fn numbered(cameras: Vec<(String, String)>) -> Vec<Found> {
     let mut seen: Vec<String> = Vec::new();
     let mut out = Vec::new();
@@ -213,7 +222,7 @@ pub fn chosen_trouble() -> Option<String> {
 }
 
 /// The chosen camera, if it started; why not noted otherwise.
-#[cfg(any(target_os = "linux", windows, target_os = "android"))]
+#[cfg(any(target_os = "linux", windows, target_os = "android", target_os = "macos"))]
 fn chosen_started(started: Result<Camera>) -> Option<Camera> {
     let trouble = started.as_ref().err().map(|e| format!("{e:#}"));
     if let Ok(mut noted) = CHOSEN_TROUBLE.lock() {
@@ -455,7 +464,14 @@ impl Camera {
                 Some(camera) => Ok(camera),
                 None => Camera::start_android(None, want),
             },
-            #[cfg(not(any(target_os = "linux", windows, target_os = "android")))]
+            #[cfg(target_os = "macos")]
+            Some(other) => Camera::start_mac(Some(other.to_string()), want),
+            #[cfg(target_os = "macos")]
+            None => match in_settings().map(|camera| Camera::start_mac(Some(camera.open), want)).and_then(chosen_started) {
+                Some(camera) => Ok(camera),
+                None => Camera::start_mac(None, want),
+            },
+            #[cfg(not(any(target_os = "linux", windows, target_os = "android", target_os = "macos")))]
             _ => bail!("cameras aren't supported on this system yet — SWARM_CAMERA=test shows a test pattern"),
             #[cfg(target_os = "linux")]
             None => {
@@ -639,6 +655,16 @@ impl Camera {
         Ok(Camera { info, asked: want, opened: Instant::now(), latest, captured, stop, thread: Some(thread) })
     }
 
+    #[cfg(target_os = "macos")]
+    fn start_mac(choice: Option<String>, want: Size) -> Result<Camera> {
+        let latest = watch::Sender::new(None);
+        let captured = Arc::new(Captured::default());
+        let stop = Arc::new(AtomicBool::new(false));
+        let (started, thread) = mac::start(choice, want, latest.clone(), captured.clone(), stop.clone())?;
+        let info = CameraInfo { device: started.device, name: started.name, width: started.width, height: started.height, format: started.format, faces_away: false };
+        Ok(Camera { info, asked: want, opened: Instant::now(), latest, captured, stop, thread: Some(thread) })
+    }
+
     /// The test pattern; `busy`, with grain all over, so it takes all the
     /// bitrate it's given, as a real camera's pictures do.
     fn start_test_pattern(want: Size, busy: bool) -> Camera {
@@ -693,7 +719,7 @@ impl Drop for Camera {
 /// width and the pictures a second it agreed to (the nearest it has).
 /// A size a camera offers in a format (`NV12`, `YUYV`, `MJPG`), and the
 /// most pictures a second it gives at it.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Mode {
     fourcc: [u8; 4],
@@ -704,7 +730,7 @@ struct Mode {
 
 /// The formats swarm reads, those that come as the camera saw them first:
 /// NV12 and YUYV have no JPEG's blocks and nothing to decode.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 const FORMATS: [[u8; 4]; 3] = [*b"NV12", *b"YUYV", *b"MJPG"];
 
 /// Everything the camera offers in `FORMATS`, as its lists say
@@ -750,7 +776,7 @@ fn most_fps(interval: &v4l::frameinterval::FrameIntervalEnum) -> u32 {
 /// (`SMOOTH_FPS`) if it can; then the closest in shape; then the
 /// smoothest, to `WANT_FPS`; then the first of `FORMATS`. An MX Brio:
 /// 1440p as NV12, 4K only as MJPEG, both at 30.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 fn choose_mode(modes: &[Mode], want: Size) -> Option<Mode> {
     let fits = |m: &Mode| m.width <= want.0 && m.height <= want.1;
     let any_fit = modes.iter().any(fits);
@@ -779,7 +805,7 @@ fn steady_frame_rate(device: &Device) -> Option<v4l::control::Value> {
 /// See `Camera::insist_on_chip`: 0 the chip where it can, 1 not, 2 the chip.
 static INSIST_ON_CHIP: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-#[cfg(not(target_os = "android"))]
+#[cfg(any(target_os = "linux", windows))]
 fn chip_wanted() -> bool {
     match INSIST_ON_CHIP.load(std::sync::atomic::Ordering::Relaxed) {
         1 => false,
