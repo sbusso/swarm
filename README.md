@@ -1,5 +1,11 @@
 # Swarm
 
+> This is a fork of [CWNE88/swarm](https://github.com/CWNE88/swarm) that
+> adds macOS support: a signed and notarised `Swarm.app` for macOS 13 and
+> later on Apple silicon, with calls, cameras, screen sharing and remote
+> control. Download it from this fork's
+> [releases page](https://github.com/sbusso/swarm/releases).
+
 Swarm is serverless, end-to-end encrypted communication: messages, posts,
 group chats, file transfers, voice and video calls, conference calls,
 screen sharing and remote control, going directly between people's
